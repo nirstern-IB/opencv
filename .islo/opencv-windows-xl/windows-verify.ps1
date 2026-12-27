@@ -1,17 +1,18 @@
 <#
 .SYNOPSIS
     Windows verification script for Machine opencv-windows-xl.
-    Builds OpenCV (core+imgproc smoke-test subset) and runs basic tests.
+    Builds OpenCV (core+flann+imgproc+geometry smoke subset) and runs basic tests.
 
 .PARAMETER Level
     build  - download tools, configure, build, and run smoke tests
-    verify - same as build (no long-running services in this project)
+    verify - same as build (OpenCV is a library; no long-running services exist)
 
 .NOTES
-    Scope: nirstern-IB/opencv, branch 4.x, modules: core+imgproc+ts only.
+    Scope: nirstern-IB/opencv, branch 5.x, modules: core,flann,imgproc,geometry,ts.
     BUILD_PERF_TESTS=OFF - performance benchmarks excluded.
-    Test scope: 38 deterministic smoke tests (26 core + 12 imgproc).
-    Tests requiring external data files (opencv_extra) are excluded.
+    Test scope: smoke tests across opencv_test_core, opencv_test_imgproc,
+      and opencv_test_geometry.
+    Tests requiring external data files (opencv_extra) are excluded via filter.
     Tools are downloaded to C:\workspace\tools (no admin installer required).
     Build output: C:\workspace\opencv-build.
 #>
@@ -54,8 +55,9 @@ if (-not (Test-Path $cmake)) {
     Expand-Archive -Path $zip -DestinationPath $toolsDir -Force
     Remove-Item $zip -Force
 }
-Write-Output "cmake: $(& $cmake --version | Select-Object -First 1)"
+$cmakeVer = & $cmake --version 2>&1
 Require-ExitCode $LASTEXITCODE 'cmake --version failed'
+Write-Output "cmake: $($cmakeVer[0])"
 
 if (-not (Test-Path $clangpp)) {
     Write-Output 'Downloading llvm-mingw 20241217...'
@@ -67,13 +69,14 @@ if (-not (Test-Path $clangpp)) {
     Remove-Item $zip -Force
 }
 $env:PATH = "$llvmDir;$($env:PATH)"
-Write-Output "clang++: $(& $clangpp --version | Select-Object -First 1)"
+$clangppVer = & $clangpp --version 2>&1
 Require-ExitCode $LASTEXITCODE 'clang++ --version failed'
+Write-Output "clang++: $($clangppVer[0])"
 
 # ── Step 2: cmake configure ────────────────────────────────────────────────────
 Write-Output '=== Step 2: CMake configure ==='
-Write-Output "  Modules: core, imgproc, ts"
-Write-Output "  Excluded: all other modules, perf benchmarks, examples, docs"
+Write-Output '  Modules: core, flann, imgproc, geometry, ts'
+Write-Output '  Excluded: all other modules, perf benchmarks, examples, docs'
 New-Item -ItemType Directory -Force $buildDir | Out-Null
 
 $cmakeArgs = @(
@@ -83,7 +86,7 @@ $cmakeArgs = @(
     "-DCMAKE_C_COMPILER=$clang",
     "-DCMAKE_CXX_COMPILER=$clangpp",
     "-DCMAKE_MAKE_PROGRAM=$make",
-    '-DBUILD_LIST=core,imgproc,ts',
+    '-DBUILD_LIST=core,flann,imgproc,geometry,ts',
     '-DBUILD_TESTS=ON',
     '-DBUILD_PERF_TESTS=OFF',
     '-DBUILD_EXAMPLES=OFF',
@@ -124,46 +127,67 @@ Write-Output "  Parallel jobs: $cpuCount"
 Require-ExitCode $LASTEXITCODE 'cmake build failed'
 
 # Verify target binaries were produced
-$coreExe    = Join-Path $buildDir 'bin\opencv_test_core.exe'
-$imgprocExe = Join-Path $buildDir 'bin\opencv_test_imgproc.exe'
-if (-not (Test-Path $coreExe))    { throw "Expected binary not found: $coreExe" }
-if (-not (Test-Path $imgprocExe)) { throw "Expected binary not found: $imgprocExe" }
+$coreExe     = Join-Path $buildDir 'bin\opencv_test_core.exe'
+$imgprocExe  = Join-Path $buildDir 'bin\opencv_test_imgproc.exe'
+$geometryExe = Join-Path $buildDir 'bin\opencv_test_geometry.exe'
+if (-not (Test-Path $coreExe))     { throw "Expected binary not found: $coreExe" }
+if (-not (Test-Path $imgprocExe))  { throw "Expected binary not found: $imgprocExe" }
+if (-not (Test-Path $geometryExe)) { throw "Expected binary not found: $geometryExe" }
 
 # ── Step 4: Run smoke tests ────────────────────────────────────────────────────
-# Selected tests: 38 deterministic smoke tests that do not require external test data.
+# Selected tests: deterministic smoke tests that do not require external test data.
 # Excluded from run:
 #   - opencv_perf_* (perf benchmarks, BUILD_PERF_TESTS=OFF so not built)
-#   - opencv_test_highgui / _imgcodecs / _videoio (built as ts dependencies, not run)
-#   - Imgproc_AdaptiveThreshold.*  (requires opencv_extra data: baboon.png, excluded)
-#   - BigData_* tests (memory-intensive, excluded)
-#   - All OCL/GPU test suites (no OpenCL at runtime, would skip/fail)
+#   - Imgproc_AdaptiveThreshold.*  (requires opencv_extra data: baboon.png)
+#   - BigData_* tests (memory-intensive, registered as DISABLED_ by ts_ext.hpp)
+#   - All OCL/GPU parametrized test variants (require OpenCL at runtime; skip cleanly)
 Write-Output '=== Step 4: Run smoke tests ==='
-Write-Output '  Scope: opencv_test_core (26 tests) + opencv_test_imgproc (12 tests)'
-Write-Output '  Excluded: perf benchmarks; tests needing opencv_extra data; OCL/GPU suites'
-
 New-Item -ItemType Directory -Force (Join-Path $buildDir 'test_results') | Out-Null
 
-# core: fundamental data structures, matrix ops, command-line parser, TLS
-$coreFilter = 'CommandLineParser.*:AutoBuffer.*:Core_TLS.*:UMatTestReshape.*:UMatTestRoi.*:Core_Mat.copyTo*:Core_Mat.empty*'
+# -- opencv_test_core --
+# CommandLineParser.*       : pure string/CLI-parsing logic
+# AutoBuffer.*              : template buffer auto-alloc
+# Core_TLS.*                : thread-local storage
+# UMatTestReshape.reshape_ndims* : non-OCL ndim reshape tests
+# UMatTestRoi.adjustRoiOverflow  : non-OCL ROI edge case
+# Core_Mat.empty            : empty-mat invariants
+# Core_Mat.copyTo*          : copyTo correctness (copyToConvertTo_Empty, copyNx1ToVector, etc.)
+$coreFilter = 'CommandLineParser.*:AutoBuffer.*:Core_TLS.*:UMatTestReshape.reshape_ndims*:UMatTestRoi.adjustRoiOverflow:Core_Mat.empty:Core_Mat.copyTo*'
 Write-Output "--- opencv_test_core filter: $coreFilter ---"
 & $coreExe `
     "--gtest_filter=$coreFilter" `
     "--gtest_output=xml:$(Join-Path $buildDir 'test_results\opencv_test_core.xml')"
 Require-ExitCode $LASTEXITCODE 'opencv_test_core smoke tests failed'
 
-# imgproc: threshold, morphology shapes, resize, subdivision
-$imgprocFilter = 'Imgproc_Threshold.*:MorphShapes.*:Imgproc_Resize.accuracy*:Imgproc_Subdiv2D.*'
+# -- opencv_test_imgproc --
+# Imgproc_Threshold.*           : threshold variants (no data files; excludes AdaptiveThreshold)
+# MorphShapes.*                 : structuring element shapes
+# Imgproc_Resize_Test.accuracy  : strict resize accuracy (no data files)
+$imgprocFilter = 'Imgproc_Threshold.*:MorphShapes.*:Imgproc_Resize_Test.accuracy'
 Write-Output "--- opencv_test_imgproc filter: $imgprocFilter ---"
 & $imgprocExe `
     "--gtest_filter=$imgprocFilter" `
     "--gtest_output=xml:$(Join-Path $buildDir 'test_results\opencv_test_imgproc.xml')"
 Require-ExitCode $LASTEXITCODE 'opencv_test_imgproc smoke tests failed'
 
-Write-Output '=== All 38 smoke tests passed ==='
+# -- opencv_test_geometry --
+# Imgproc_Subdiv2D.*                       : Delaunay subdivision (self-contained)
+# Imgproc_Subdiv2D_getTriangleList.*       : triangle list regression
+$geometryFilter = 'Imgproc_Subdiv2D.*:Imgproc_Subdiv2D_getTriangleList.*'
+Write-Output "--- opencv_test_geometry filter: $geometryFilter ---"
+& $geometryExe `
+    "--gtest_filter=$geometryFilter" `
+    "--gtest_output=xml:$(Join-Path $buildDir 'test_results\opencv_test_geometry.xml')"
+Require-ExitCode $LASTEXITCODE 'opencv_test_geometry smoke tests failed'
 
-# ── verify level (no additional services for this project) ─────────────────────
+Write-Output '=== All smoke tests passed ==='
+
+# ── verify level ───────────────────────────────────────────────────────────────
+# OpenCV is a C++ computer-vision library; it ships no long-running network
+# services, daemons, or HTTP endpoints.  The build + smoke-test pass above is
+# the complete verification for this project.
 if ($Level -eq 'verify') {
-    Write-Output '=== verify level: OpenCV has no long-running services; build+test checks are sufficient ==='
+    Write-Output '=== verify level: OpenCV has no long-running services; build+test checks are the full verification ==='
 }
 
 Write-Output '=== windows-verify.ps1 completed successfully ==='
