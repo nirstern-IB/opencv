@@ -25,7 +25,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
-$repoDir   = $PSScriptRoot | Split-Path -Parent | Split-Path -Parent
+# Finalize sets cwd to the source checkout; $PSScriptRoot points to the extracted setup.
+# Resolve the source root from the working directory, never from $PSScriptRoot.
+$repoDir = (Get-Location).Path
+if (-not (Test-Path -LiteralPath (Join-Path $repoDir 'CMakeLists.txt') -PathType Leaf)) {
+    throw "CMakeLists.txt not found in '$repoDir'. Run this script from the OpenCV source checkout."
+}
 $toolsDir  = 'C:\workspace\tools'
 $buildDir  = 'C:\workspace\opencv-build'
 $cmakeDir  = Join-Path $toolsDir 'cmake-3.31.6-windows-x86_64\bin'
