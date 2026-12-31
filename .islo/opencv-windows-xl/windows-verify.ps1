@@ -1,22 +1,22 @@
 <#
 .SYNOPSIS
     Windows verification script for Machine opencv-windows-xl.
-    Builds OpenCV (core+flann+imgproc+geometry smoke subset) using MSVC and runs basic tests.
+    Builds OpenCV (core+flann+imgproc smoke subset) using MSVC and runs basic tests.
 
 .PARAMETER Level
     build  - verify VS/MSVC, configure, build, and run smoke tests
     verify - same as build (OpenCV is a library; no long-running services exist)
 
 .NOTES
-    Scope: nirstern-IB/opencv, branch 5.x, modules: core,flann,imgproc,geometry,ts.
+    Scope: nirstern-IB/opencv, branch 5.x, modules: core,flann,imgproc,ts.
     Compiler: MSVC x64 (Visual Studio 2022, Microsoft.VisualStudio.Component.VC.Tools.x86.x64).
     BUILD_PERF_TESTS=OFF - performance benchmarks excluded.
-    Test scope: smoke tests across opencv_test_core, opencv_test_imgproc,
-      and opencv_test_geometry.
+    Test scope: smoke tests across opencv_test_core and opencv_test_imgproc.
     Tests requiring external data files (opencv_extra) are excluded via filter.
     CMake: VS-bundled preferred (Microsoft.VisualStudio.Component.VC.CMake.Project);
       portable cmake-3.31.6 downloaded to C:\workspace\tools if VS-bundled absent.
     Build output: C:\workspace\opencv-build.
+    Note: OpenCV 5.x has no standalone geometry module; Subdiv2D tests are in imgproc.
 #>
 param(
     [Parameter(Mandatory=$true)]
@@ -150,7 +150,7 @@ Remove-Item -Recurse -Force -LiteralPath $smokeDir -ErrorAction SilentlyContinue
 
 # ── Step 5: CMake configure (VS 2022, x64) ────────────────────────────────────
 Write-Output '=== Step 5: CMake configure (Visual Studio 17 2022, x64) ==='
-Write-Output '  Modules: core, flann, imgproc, geometry, ts'
+Write-Output '  Modules: core, flann, imgproc, ts'
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
 $cmakeConfigArgs = @(
@@ -158,7 +158,7 @@ $cmakeConfigArgs = @(
     '-B', $buildDir,
     '-G', 'Visual Studio 17 2022',
     '-A', 'x64',
-    '-DBUILD_LIST=core,flann,imgproc,geometry,ts',
+    '-DBUILD_LIST=core,flann,imgproc,ts',
     '-DBUILD_TESTS=ON',
     '-DBUILD_PERF_TESTS=OFF',
     '-DBUILD_EXAMPLES=OFF',
@@ -201,8 +201,7 @@ if ($LASTEXITCODE -ne 0) { throw "cmake build failed (exit $LASTEXITCODE)" }
 # Verify target binaries were produced
 $coreExe     = Join-Path $buildDir 'bin\Release\opencv_test_core.exe'
 $imgprocExe  = Join-Path $buildDir 'bin\Release\opencv_test_imgproc.exe'
-$geometryExe = Join-Path $buildDir 'bin\Release\opencv_test_geometry.exe'
-foreach ($exe in @($coreExe, $imgprocExe, $geometryExe)) {
+foreach ($exe in @($coreExe, $imgprocExe)) {
     if (-not (Test-Path -LiteralPath $exe)) { throw "Expected binary not found: $exe" }
     Write-Output "  Built: $(Split-Path $exe -Leaf)"
 }
@@ -222,15 +221,10 @@ Write-Output "--- opencv_test_core: $coreFilter ---"
 & $coreExe "--gtest_filter=$coreFilter" "--gtest_output=xml:$(Join-Path $buildDir 'test_results\opencv_test_core.xml')"
 if ($LASTEXITCODE -ne 0) { throw "opencv_test_core smoke tests failed (exit $LASTEXITCODE)" }
 
-$imgprocFilter = 'Imgproc_Threshold.*:MorphShapes.*:Imgproc_Resize_Test.accuracy'
+$imgprocFilter = 'Imgproc_Threshold.*:MorphShapes.*:Imgproc_Resize_Test.accuracy:Imgproc_Subdiv2D.*:Imgproc_Subdiv2D_getTriangleList.*'
 Write-Output "--- opencv_test_imgproc: $imgprocFilter ---"
 & $imgprocExe "--gtest_filter=$imgprocFilter" "--gtest_output=xml:$(Join-Path $buildDir 'test_results\opencv_test_imgproc.xml')"
 if ($LASTEXITCODE -ne 0) { throw "opencv_test_imgproc smoke tests failed (exit $LASTEXITCODE)" }
-
-$geometryFilter = 'Imgproc_Subdiv2D.*:Imgproc_Subdiv2D_getTriangleList.*'
-Write-Output "--- opencv_test_geometry: $geometryFilter ---"
-& $geometryExe "--gtest_filter=$geometryFilter" "--gtest_output=xml:$(Join-Path $buildDir 'test_results\opencv_test_geometry.xml')"
-if ($LASTEXITCODE -ne 0) { throw "opencv_test_geometry smoke tests failed (exit $LASTEXITCODE)" }
 
 Write-Output '=== All smoke tests passed ==='
 
